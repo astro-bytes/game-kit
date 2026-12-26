@@ -1,7 +1,8 @@
-// Shared by Astrobytes games: connections between phones, saved games and the common screens.
+// Shared by the Astrobytes games, which all load this one file: connections between phones, saved games and the common screens.
 // Each game provides APP (its name and settings), Game (its rules, in game.js) and render().
 "use strict";
 const $ = id => document.getElementById(id);
+const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
@@ -22,7 +23,7 @@ const peerName = code => `astrobytes-${APP.key}-${code}`;  // APP loads after th
 const BEAT = 3000, SILENCE = 10000;   // how often to say "still here", and when to assume a phone is gone
 const RETRY = 3000, GIVE_UP = 15000;
 let peer = null, link = null, heard = 0, retryTimer, joinTimer, joining = null;
-const guests = new Map();             // connection -> { token, heard }
+const guests = new Map();             // connection -> { token, heard }, or { who, heard } while they say which player they are
 
 function setStatus(text) {
   $('offlineText').textContent = text || ''; $('offline').hidden = !text;
@@ -79,9 +80,16 @@ function fromGuest(conn, msg) {
   if (guest) guest.heard = Date.now();
   try {
     if (msg.type === 'join' || msg.type === 'resume') {
-      if (guest) return;
+      if (guest && !guest.who) return;
       if (msg.type === 'join') freeSeat(msg.name);
-      const player = msg.type === 'join' ? Game.join(room, msg.name) : room.players.find(p => p.token === msg.token && p.id !== room.host);
+      const added = room.players.filter(p => p.noPhone), known = room.players.some(p => sameName(p.name, msg.name));
+      let player = msg.type === 'join' ? added.find(p => p.id === msg.as) : room.players.find(p => p.token === msg.token && p.id !== room.host);
+      if (player && msg.type === 'join') { player.noPhone = false; player.token = newToken(); }
+      else if (msg.type === 'join' && msg.pick && !msg.fresh && !known && added.length) {
+        // The host may have added them already, so ask before making a second player.
+        guests.set(conn, { who: true, heard: Date.now() });
+        return askWho(conn);
+      } else if (msg.type === 'join') player = Game.join(room, msg.name);
       if (!player) return tell(conn, { type: 'gone' });
       for (const [other, g] of guests) if (g.token === player.token) { guests.delete(other); other.close(); }
       guests.set(conn, { token: player.token, heard: Date.now() });
@@ -100,9 +108,24 @@ function fromGuest(conn, msg) {
   }
 }
 
+const sameName = (a, b) => { const n = x => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase(); return n(a) === n(b); };
+const askWho = conn => tell(conn, { type: 'who', players: room.players.filter(p => p.noPhone).map(p => ({ id: p.id, name: p.name })) });
+
+// The host matches someone who joined by phone with a player added by hand. The added player keeps the seat and score.
+function connectPhone(seatId, phoneId) {
+  const host = room.players.find(p => p.id === room.host), keep = room.players.find(p => p.id === seatId && p.noPhone), extra = room.players.find(p => p.id === phoneId && !p.noPhone && p !== host);
+  if (!keep || !extra) return showError('That changed. Pick again.');
+  const token = extra.token;
+  try { Game.act(room, host, 'remove', { id: extra.id }); } catch (err) { return showError(err.message); }
+  Object.assign(keep, { token, noPhone: false, online: true });
+  for (const [conn, g] of guests) if (g.token === token) tell(conn, { type: 'seat', token, name: keep.name });
+  update();
+  return true;
+}
+
 // Someone back on another tab or phone, while the old one sits asleep: let go of the old one so the name is free.
 function freeSeat(name) {
-  const same = n => String(n || '').replace(/\s+/g, ' ').trim().toLowerCase(), who = room.players.find(p => same(p.name) === same(name));
+  const who = room.players.find(p => sameName(p.name, name));
   for (const [conn, g] of guests) if (who && g.token === who.token && Date.now() - g.heard > BEAT + 1500) { dropGuest(conn); conn.close(); }
 }
 
@@ -114,15 +137,17 @@ function dropGuest(conn) {
   if (player) { player.online = false; update(); }
 }
 
+const viewFor = player => ({ ...Game.view(room, player), dir: room.dir || 1 });
 // Save the game on this phone, then send everyone the new state.
 function update() {
-  remember(Game.view(room, room.players.find(p => p.id === room.host)), room);
+  remember(viewFor(room.players.find(p => p.id === room.host)), room);
   for (const [conn, guest] of guests) {
+    if (guest.who) { askWho(conn); continue; }
     const player = room.players.find(p => p.token === guest.token);
-    if (player) { const view = Game.view(room, player); tell(conn, { type: 'state', state: APP.pack ? APP.pack(view, guest) : view }); }
+    if (player) { const view = viewFor(player); tell(conn, { type: 'state', state: APP.pack ? APP.pack(view, guest) : view }); }
     else { tell(conn, { type: 'gone' }); guests.delete(conn); setTimeout(() => conn.close(), 500); }
   }
-  show(Game.view(room, room.players.find(p => p.id === room.host)));
+  show(viewFor(room.players.find(p => p.id === room.host)));
 }
 
 // --- Guest ---
@@ -170,20 +195,22 @@ function dial() {
 function fromHost(msg) {
   heard = Date.now();
   if (msg.type === 'seat') {
-    clearTimeout(joinTimer);
+    clearTimeout(joinTimer); $('whoDialog').close();
+    if (joining.name) joining.name = msg.name;
     seat = { code: joining.code, token: msg.token };
     joining.hello = { type: 'resume', token: msg.token };
     store.set(APP.key + '-' + seat.code, seat.token);
     store.set(APP.key + '-last', { saved: Date.now(), code: seat.code, name: msg.name });
     history.replaceState(null, '', '#' + seat.code);
-  } else if (msg.type === 'state') { setStatus(''); show(msg.state); }
+  } else if (msg.type === 'who') { clearTimeout(joinTimer); setStatus(''); drawWho(msg.players); }
+  else if (msg.type === 'state') { setStatus(''); show(msg.state); }
   else if (msg.type === 'error') {
     if (!seat) home(joining.code);
     showError(msg.text);
   } else if (msg.type === 'gone' && !seat && joining.name) {
     // The host took this seat out of the game. Join again under the same name.
     store.del(APP.key + '-' + joining.code);
-    joining.hello = { type: 'join', name: joining.name }; joining.name = null;
+    joining.hello = { type: 'join', name: joining.name, pick: true }; joining.name = null;
     link.send(joining.hello);
   } else if (msg.type === 'gone') {
     const code = joining.code;
@@ -210,13 +237,13 @@ function act(name, body) {
   else showError('Not connected to the host yet.');
 }
 
-function show(next) { state = next; render(); }
+function show(next) { state = next; APP.onState?.(next); render(); }
 
 function home(code) {
   disconnect();
   seat = null; state = null; room = null; editing = false; closeForms(); setStatus('');
   for (const id of ['bar', 'lobby', 'game', 'table', 'history']) $(id).hidden = true;
-  $('home').hidden = false;
+  $('home').hidden = false; APP.onHome?.();
   const unfinished = savedGame();
   $('resume').hidden = !unfinished;
   if (unfinished) $('resume').textContent = `Resume your game (${unfinished.code})`;
@@ -365,12 +392,13 @@ function drawShell(s, { title, undo, rules = true, sheet = false }) {
   if (!host || over) editing = false;
   $('home').hidden = $('history').hidden = true; $('table').hidden = false; $('bar').hidden = false;
   $('lobby').hidden = !lobby || editing; $('game').hidden = lobby || editing;
-  $('addForm').hidden = $('editHint').hidden = $('done').hidden = !editing;
+  $('editHint').hidden = $('done').hidden = !editing;
+  drawEditing(s);
   $('edit').hidden = !host || editing || over;
   $('undo').hidden = editing || !undo;
   $('openRules').hidden = editing || !rules; $('openSheet').hidden = editing || !sheet;
-  $('title').textContent = editing ? 'Players' : lobby ? 'New game' : title;
-  $('leave').hidden = editing;
+  $('title').textContent = editing ? APP.ordered ? 'Seats' : 'Players' : lobby ? 'New game' : title;
+  $('leave').setAttribute('aria-label', editing ? 'Done' : 'Leave game');
   $('gameCode').hidden = lobby || editing;
   $('gameCode').lastElementChild.textContent = s.code;
   $('endButtons').hidden = !over;
@@ -420,6 +448,222 @@ function sheetCards(items, title) {
   if (title && !$('sheetHead')) { const h = el('h2', title); h.id = 'sheetHead'; $('sheetTable').before(h); }
 }
 
+// ---- Adding people and connecting their phones ----
+const ICONS = {
+  phone: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
+  person: '<circle cx="10" cy="8" r="4"/><path d="M3 20a7 7 0 0 1 14 0M19 8v6M16 11h6"/>',
+  back: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  grip: '<path d="M5 9h14M5 15h14"/>',
+};
+const icon = (name, size = 24) => { const s = el('span', null, 'icon'); s.innerHTML = `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`; return s; };
+const plusRow = (id, name, text) => { const b = el('button', null, 'cta'); b.type = 'button'; b.id = id; b.append(icon(name), el('span', text), el('b', '+')); return b; };
+function newDialog(id, title) {
+  const d = el('dialog'), bar = el('div', null, 'bar'), x = el('button', '✕'), h = el('h1', title), body = el('div');
+  d.id = id; h.id = id + 'Title'; body.id = id + 'Body'; d.setAttribute('aria-labelledby', h.id);
+  x.setAttribute('aria-label', 'Close'); x.onclick = () => d.close();
+  bar.append(x, h); d.append(bar, body); document.body.insertBefore(d, $('err'));
+  return d;
+}
+let adding = false, linkSeat = null, linkPhone = null, chosen = null, holding = null, seatsLate = false;
+
+function buildShared() {
+  const connect = plusRow('connect', 'phone', 'Connect a phone'), add = plusRow('addRow', 'person', 'Add a player'), box = el('div');
+  $('addForm').before(connect, add);
+  connect.onclick = () => { linkSeat = linkPhone = null; $('connectDialog').dataset.qr = ''; openPanel('connectDialog'); drawConnect(); };
+  add.onclick = () => { adding = true; render(); $('addName').focus(); };
+  newDialog('connectDialog', 'Connect a phone');
+  // Closing this question without an answer goes back to the home screen.
+  newDialog('whoDialog', 'Which one is you?').querySelector('.bar button').onclick = () => home(joining?.code);
+  $('whoDialog').oncancel = () => home(joining?.code);
+  if (!APP.ordered) return;
+  box.id = 'seats'; $('players').before(box); holdSeats(box);
+  newDialog('seatsDialog', 'Seats');
+  const see = el('button', 'Seats', 'link'); see.id = 'openSeats'; $('edit').after(see);
+  see.onclick = () => { openPanel('seatsDialog'); drawSeats($('seatsDialogBody'), state, false); };
+}
+
+// Asked when someone joins and the host has already added people by hand.
+function drawWho(players) {
+  const key = players.map(p => p.id + p.name).join(), send = extra => {
+    joining.hello = { type: 'join', name: joining.hello.name, pick: true, ...extra };
+    $('whoDialog').close(); setStatus('Connecting…');
+    if (link?.open) link.send(joining.hello); else dial();
+  };
+  if ($('whoDialog').open && $('whoDialog').dataset.key === key) return;
+  $('whoDialog').dataset.key = key;
+  const tiles = el('div', null, 'tiles'), fresh = el('button', "I'm new here", 'gold goBig');
+  for (const p of players) { const b = el('button', p.name); b.onclick = () => send({ as: p.id }); tiles.append(b); }
+  fresh.onclick = () => send({ fresh: true });
+  $('whoDialogBody').replaceChildren(el('p', 'Did the host already add you?', 'mid'), tiles, fresh);
+  openPanel('whoDialog');
+}
+
+function drawConnect() {
+  const s = state, seats = s.players.filter(p => p.noPhone), phones = s.players.filter(p => !p.noPhone && p.online && p.id !== s.me), out = [];
+  if (!seats.length) return $('connectDialog').close();
+  const find = (from, id) => from.find(p => p.id === id) || (from.length === 1 ? from[0] : null), to = find(seats, linkSeat), by = find(phones, linkPhone);
+  const pick = (from, on, set) => { const d = el('div', null, 'tiles'); for (const p of from) { const b = el('button', p.name); b.setAttribute('aria-pressed', p === on); b.onclick = () => { set(p.id); drawConnect(); }; d.append(b); } return d; };
+  out.push(el('h2', 'Who is it for?'), pick(seats, to, id => { linkSeat = id; }), el('h2', 'Which phone is theirs?'));
+  if (phones.length) {
+    const go = el('button', to && by ? `Connect ${by.name} to ${to.name}` : 'Connect', 'gold goBig');
+    go.disabled = !to || !by;
+    go.onclick = () => { if (connectPhone(to.id, by.id)) { $('connectDialog').close(); showError(`${to.name} is on their own phone now.`); } };
+    out.push(pick(phones, by, id => { linkPhone = id; }), go);
+    if (to && by) out.push(el('p', `They become one player, and ${to.name} keeps the spot${s.phase === 'lobby' ? '' : ' and score'}.${by.score ? ` ${by.name}'s own score goes away.` : ''}`, 'tip'));
+  } else out.push(el('p', "No one has joined by phone yet. Show them the QR code, and they'll be asked who they are."));
+  if ($('connectDialog').dataset.qr || !phones.length) {
+    const box = el('div', null, 'scan'), qr = qrcode(0, 'M');
+    qr.addData(inviteUrl(s.code)); qr.make(); box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 12, scalable: true });
+    out.push(box, el('p', `Game code ${s.code}`, 'mid'));
+  } else { const b = plusRow('showQr', 'phone', 'Show the QR code'); b.onclick = () => { $('connectDialog').dataset.qr = 1; drawConnect(); }; out.push(b); }
+  $('connectDialogBody').replaceChildren(...out);
+}
+
+// The Players screen for the host, and the Seats screen for everyone else.
+function drawEditing(s) {
+  const canAdd = !APP.phonesOnly;
+  $('connect').hidden = !editing || !s.players.some(p => p.noPhone);
+  $('addRow').hidden = !editing || !canAdd || adding; $('addForm').hidden = !editing || !canAdd || !adding;
+  if ($('connectDialog').open) { if (editing) drawConnect(); else $('connectDialog').close(); }
+  if (!APP.ordered) return;
+  $('table').classList.toggle('seating', editing); $('seats').hidden = !editing;
+  $('openSeats').hidden = s.host === s.me || s.players.length < 2;
+  if (holding) seatsLate = true;                 // wait until they let go
+  else if (editing) drawSeats($('seats'), s, true);
+  if ($('seatsDialog').open) drawSeats($('seatsDialogBody'), s, false);
+}
+
+// For APP.turn: the next person around, and whose deal it is.
+const seatAfter = (s, id, ok = () => true) => { const i = s.players.findIndex(p => p.id === id), n = s.players.length; for (let k = 1; k < n; k++) { const p = s.players[(i + k) % n]; if (ok(p)) return p.id; } return null; };
+const dealing = s => s.phase !== 'over' && s.dealer ? { now: s.dealer, next: seatAfter(s, s.dealer), label: 'Dealing' } : null;
+
+// ---- Seats: who goes after who, as a circle or a list ----
+const CROWD = 10;                             // past this a circle's names would run into each other
+const seatShape = n => n > CROWD ? 'List' : store.get(APP.key + '-seats') || 'Circle';
+
+function drawSeats(box, s, edit) {
+  const n = s.players.length, shape = seatShape(n), turn = s.phase !== 'lobby' && APP.turn?.(s) || null, out = [];
+  if (chosen && !s.players.some(p => p.id === chosen)) chosen = null;
+  if (n <= CROWD) {
+    const seg = el('div', null, 'shape');
+    for (const name of ['Circle', 'List']) { const b = el('button', name); b.type = 'button'; b.setAttribute('aria-pressed', name === shape); b.onclick = () => { store.set(APP.key + '-seats', name); drawSeats(box, s, edit); }; seg.append(b); }
+    out.push(seg);
+  }
+  const picked = edit && s.players.find(p => p.id === chosen), hint = text => el('p', text, 'tip');
+  const cls = p => `${p.id === s.me ? ' me' : ''}${turn?.now === p.id ? ' now' : turn?.next === p.id ? ' next' : ''}${edit && p.id === chosen ? ' picked' : ''}`;
+  const seat = (p, i, kind) => { const d = el(edit ? 'button' : 'div', null, kind + cls(p)); if (edit) { d.type = 'button'; d.dataset.seat = p.id; d.dataset.at = i; d.setAttribute('aria-pressed', p.id === chosen); } d.append(el('b', i + 1), el('span', nameOf(s, p))); return d; };
+  const nextName = turn && s.players.find(p => p.id === turn.next), line = turn && nextName ? `${nextName.id === s.me ? 'You are' : `${nextName.name} is`} next` : '';
+  const plane = el('div', null, shape === 'Circle' ? `ring${n > 8 ? ' full' : ''}` : 'chain'); plane.dataset.shape = shape;
+  if (shape === 'Circle') {
+    const table = el('div', null, 'disc');
+    if (turn) { const now = s.players.find(p => p.id === turn.now); table.append(el('small', turn.label), el('strong', now ? nameOf(s, now) : ''), el('small', line)); }
+    if (n > 2 && (edit || !turn)) {
+      const a = el(edit ? 'button' : 'span', null, 'turnway'); if (edit) { a.type = 'button'; a.setAttribute('aria-label', 'Go the other way around'); a.onclick = flipSeats; }
+      a.innerHTML = `<svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${s.dir < 0 ? ' style="transform:scaleX(-1)"' : ''}><path d="M86 54A36 36 0 1 1 50 18"/><path transform="rotate(-10 50 18)" d="M38 6l12 12-12 12"/></svg>`;
+      table.append(a);
+    }
+    if (table.childElementCount > 1) table.classList.add('both');
+    plane.append(table, ...s.players.map((p, i) => seat(p, i, 'seat')));
+  } else {
+    plane.append(...s.players.map((p, i) => { const d = seat(p, i, 'link-row'), tag = turn?.now === p.id ? turn.label : turn?.next === p.id ? 'Next' : ''; if (tag) d.append(el('em', tag)); if (edit) d.append(icon('grip')); return d; }));
+    if (n > CROWD) plane.classList.add('long');
+  }
+  out.push(plane);
+  if (shape === 'List' && n > 1) { const b = el('p', null, 'loop'); b.append(icon('back', 22), el('span', `Then back to ${s.players[0].id === s.me ? 'you' : s.players[0].name}`)); out.push(b); }
+  if (picked) {
+    out.push(hint(`Tap someone else to swap seats with ${picked.id === s.me ? 'yourself' : picked.name}.`));
+    if (picked.id !== s.me && (s.phase === 'lobby' || !picked.online || picked.noPhone)) {
+      const x = el('button', removing === picked.id ? 'Tap again to remove' : `Remove ${picked.name}`, 'cta take'); x.type = 'button';
+      x.onclick = () => { clearTimeout(removeTimer); if (s.phase === 'lobby' || removing === picked.id) { removing = chosen = null; act('remove', { id: picked.id }); return; } removing = picked.id; render(); removeTimer = setTimeout(() => { removing = null; render(); }, 3000); };
+      out.push(x);
+    }
+  } else if (edit && n > 1) out.push(hint(shape === 'List' ? `${n > CROWD ? 'Drag the lines on the right' : 'Drag a row'} to change the order.` : `Drag people to where they're sitting.${n > 2 ? ' Tap the arrow to go the other way.' : ''}`));
+  if (!edit && turn && shape === 'Circle') out.push(hint('Filled in is up now. Outlined is next.'));
+  if (APP.seatNote && n > 1) out.push(hint(APP.seatNote));
+  if (edit && n < 2) out.push(hint('People show up here as they join.'));
+  box.replaceChildren(...out);
+  placeSeats(plane, s);
+}
+
+// Put everyone around the circle with this phone's owner at the bottom, like looking down at the table.
+function placeSeats(plane, s) {
+  if (plane.dataset.shape !== 'Circle') { for (const x of plane.querySelectorAll('.link-row>span')) shrink(x, 17); return; }
+  const n = s.players.length, W = plane.clientWidth, full = n > 8, w = Math.min(92, W / 3.4), rx = W / 2 - w / 2 + 2, ry = full ? 172 : 140, mine = Math.max(0, s.players.findIndex(p => p.id === s.me)), top = 34;
+  const table = plane.querySelector('.disc'), size = Math.min(rx, ry) * 2 - (full ? 92 : 104);
+  plane.style.height = ry * 2 + 80 + 'px';
+  Object.assign(table.style, { width: size + 'px', height: size + 'px', left: (W - size) / 2 + 'px', top: top + ry - size / 2 + 'px' });
+  plane.querySelectorAll('.seat').forEach((d, i) => {
+    const a = Math.PI / 2 + (i - mine) * (s.dir || 1) * 2 * Math.PI / n;
+    d.style.width = w + 'px'; d.style.left = W / 2 + rx * Math.cos(a) + 'px'; d.style.top = top + ry + ry * Math.sin(a) + 'px';
+    shrink(d.querySelector('span'), 15);
+  });
+  const name = table.querySelector('strong'); if (name) shrink(name, 30, 14);
+}
+function shrink(e, from, least = 11) {
+  e.style.whiteSpace = 'nowrap';
+  for (let z = from; z >= least; z--) { e.style.fontSize = z + 'px'; if (e.scrollWidth <= e.clientWidth) break; }
+  if (e.scrollWidth > e.clientWidth) e.style.fontSize = Math.max(least, from - 3) + 'px';
+  e.style.whiteSpace = '';
+}
+
+// Every game already has a one-step move, so longer moves are made of those.
+function shiftSeats(work) {
+  const host = room.players.find(p => p.id === room.host), at = id => room.players.findIndex(p => p.id === id);
+  const to = (id, i) => { while (at(id) !== i) Game.act(room, host, 'move', { id, up: at(id) > i }); };
+  try { work(to, at, host); } catch (err) { showError(err instanceof Game.GameError ? err.message : 'Something went wrong.'); }
+  update();
+}
+const swapSeats = (a, b) => shiftSeats((to, at) => { const i = at(a), j = at(b); if (i < j) { to(a, j); to(b, i); } else { to(b, i); to(a, j); } });
+const moveSeat = (id, i) => shiftSeats(to => to(id, i));
+// Going the other way keeps everyone in the same chair, with the same person first and the same dealer.
+const flipSeats = () => shiftSeats((to, at, host) => {
+  const last = room.players.length - 1, dealer = APP.dealBy && Game.view(room, host).dealer;
+  for (let i = 1; i < last; i++) to(room.players[last].id, i);
+  room.dir = -(room.dir || 1);
+  if (dealer) Game.act(room, host, APP.dealBy, { id: dealer });
+});
+
+// Drag someone to a new seat, or tap one person and then another.
+function holdSeats(box) {
+  const tap = id => { if (chosen && chosen !== id) { const a = chosen; chosen = null; swapSeats(a, id); } else { chosen = chosen === id ? null : id; removing = null; render(); } };
+  const finish = () => { const h = holding; holding = null; if (h) { h.d.classList.remove('held'); h.d.style.translate = ''; } if (seatsLate) { seatsLate = false; render(); } return h; };
+  box.addEventListener('pointerdown', e => {
+    const d = e.target.closest('[data-seat]'); if (!d || holding || e.button) return;
+    if (d.closest('.long') && !e.target.closest('.icon')) return;      // a long list scrolls, so only its handles drag
+    holding = { d, id: d.dataset.seat, from: Number(d.dataset.at), x: e.clientX, y: e.clientY + scrollY, moved: false, pointer: e.pointerId };
+    d.setPointerCapture(e.pointerId);
+  });
+  box.addEventListener('pointermove', e => {
+    const h = holding; if (!h || e.pointerId !== h.pointer) return;
+    const dx = e.clientX - h.x, dy = e.clientY + scrollY - h.y;
+    if (!h.moved && Math.hypot(dx, dy) < 8) return;
+    h.moved = true; h.d.classList.add('held'); h.d.style.translate = `${h.d.closest('.chain') ? 0 : dx}px ${dy}px`;
+    if (e.clientY > innerHeight - 70) scrollBy(0, 8); else if (e.clientY < 70) scrollBy(0, -8);
+    h.to = seatUnder(h, e.clientX, e.clientY);
+    for (const o of box.querySelectorAll('[data-seat]')) o.classList.toggle('target', Number(o.dataset.at) === h.to && o !== h.d);
+  });
+  box.addEventListener('pointerup', e => {
+    if (!holding || e.pointerId !== holding.pointer) return;
+    const chain = !!holding.d.closest('.chain'), other = holding.to != null && box.querySelector(`[data-at="${holding.to}"]`)?.dataset.seat, h = finish();
+    if (!h.moved) return;
+    skipClick = Date.now();
+    for (const o of box.querySelectorAll('.target')) o.classList.remove('target');
+    if (h.to == null || h.to === h.from) return;
+    chosen = null; if (chain) moveSeat(h.id, h.to); else swapSeats(h.id, other);
+  });
+  box.addEventListener('pointercancel', finish);
+  let skipClick = 0;
+  box.addEventListener('click', e => { const d = e.target.closest('[data-seat]'); if (d && Date.now() - skipClick > 60) tap(d.dataset.seat); });
+  // The seat nearest the finger, going by where each one sits when it isn't being dragged.
+  function seatUnder(h, x, y) {
+    const all = [...box.querySelectorAll('[data-seat]')], chain = !!h.d.closest('.chain'), base = box.querySelector('.ring,.chain').getBoundingClientRect();
+    const spots = all.map(o => chain ? { x, y: base.top + o.offsetTop + o.offsetHeight / 2 } : { x: base.left + o.offsetLeft, y: base.top + o.offsetTop });
+    const far = spots.map(q => Math.hypot(q.x - x, q.y - y)), best = far.indexOf(Math.min(...far));
+    return chain || far[best] < 70 ? best : null;
+  }
+}
+addEventListener('resize', () => { if (state && !holding && APP.ordered && (editing || $('seatsDialog')?.open)) render(); });
+
 const myName = () => { const n = $('name').value.trim(); if (n) store.set(APP.key + '-name', n); return n; };
 $('joinForm').onsubmit = e => {
   e.preventDefault();
@@ -429,7 +673,7 @@ $('joinForm').onsubmit = e => {
   // Typing the name and code you already had puts you back in your own seat.
   const last = lastSeat();
   const mine = last && last.code === code && last.name.toLowerCase() === name.toLowerCase();
-  joinGame(code, mine ? { type: 'resume', token: last.token } : { type: 'join', name }, name);
+  joinGame(code, mine ? { type: 'resume', token: last.token } : { type: 'join', name, pick: true }, name);
 };
 $('createForm').onsubmit = e => {
   e.preventDefault();
@@ -466,7 +710,7 @@ $('addForm').onsubmit = e => {
   if (!$('addName').value.trim()) return showError('Enter their name first.');
   if (act('add', { name: $('addName').value })) $('addName').value = '';
 };
-$('edit').onclick = () => { editing = true; render(); scrollTo(0, 0); };
+$('edit').onclick = () => { editing = true; adding = false; chosen = null; render(); scrollTo(0, 0); };
 $('done').onclick = () => { editing = false; render(); scrollTo(0, 0); };
 $('players').onclick = e => {
   const { move, up, enter } = e.target.dataset;
@@ -488,6 +732,7 @@ $('players').onclick = e => {
 for (const b of document.querySelectorAll('.openHelp')) b.onclick = () => { $('help').showModal(); $('help').scrollTop = 0; };
 let leaveTap = 0;
 $('leave').onclick = () => {
+  if (editing) return $('done').onclick();
   // The host leaving pauses the game for everyone, so ask for a second tap.
   if (room && state.phase !== 'lobby' && state.phase !== 'over' && Date.now() - leaveTap > 3500) {
     leaveTap = Date.now();
@@ -528,6 +773,7 @@ function openFromLink() {
 }
 // Call once the game's own code has loaded.
 function boot() {
+  buildShared();
   $('name').value = store.get(APP.key + '-name') || '';
   addEventListener('hashchange', openFromLink);
   openFromLink();
