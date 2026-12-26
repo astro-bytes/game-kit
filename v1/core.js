@@ -1,6 +1,9 @@
 // Shared by the Astrobytes games, which all load this one file: connections between phones, saved games and the common screens.
 // Each game provides APP (its name and settings), Game (its rules, in game.js) and render().
 "use strict";
+{ // The avatar pictures load on their own, then the screen redraws with them.
+  const s = document.createElement('script'); s.src = new URL('avatars.js', document.currentScript.src); s.onload = () => { drawMyFace(); if (room) update(); else if (state) render(); }; document.head.append(s);
+}
 const $ = id => document.getElementById(id);
 const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const store = {
@@ -42,6 +45,7 @@ function hostGame(game) {
   room = game;
   const me = room.players.find(p => p.id === room.host);
   for (const p of room.players) p.online = p === me || !!p.noPhone;
+  wearFace(me, myFace());
   seat = { code: room.code, token: me.token };
   history.replaceState(null, '', '#' + room.code);
   update();
@@ -94,7 +98,12 @@ function fromGuest(conn, msg) {
       for (const [other, g] of guests) if (g.token === player.token) { guests.delete(other); other.close(); }
       guests.set(conn, { token: player.token, heard: Date.now() });
       player.online = true;
+      wearFace(player, msg.face);
       tell(conn, { type: 'seat', token: player.token, name: player.name });
+      update();
+    } else if (msg.type === 'face' && guest) {
+      const me = room.players.find(p => p.token === guest.token);
+      if (me && !wearFace(me, msg.face)) tell(conn, { type: 'error', text: 'Someone just took that one. Pick another.' });
       update();
     } else if (msg.type === 'act' && guest) {
       const me = room.players.find(p => p.token === guest.token);
@@ -115,9 +124,10 @@ const askWho = conn => tell(conn, { type: 'who', players: room.players.filter(p 
 function connectPhone(seatId, phoneId) {
   const host = room.players.find(p => p.id === room.host), keep = room.players.find(p => p.id === seatId && p.noPhone), extra = room.players.find(p => p.id === phoneId && !p.noPhone && p !== host);
   if (!keep || !extra) return showError('That changed. Pick again.');
-  const token = extra.token;
+  const token = extra.token, face = extra.face;
   try { Game.act(room, host, 'remove', { id: extra.id }); } catch (err) { return showError(err.message); }
   Object.assign(keep, { token, noPhone: false, online: true });
+  wearFace(keep, face);
   for (const [conn, g] of guests) if (g.token === token) tell(conn, { type: 'seat', token, name: keep.name });
   update();
   return true;
@@ -137,9 +147,13 @@ function dropGuest(conn) {
   if (player) { player.online = false; update(); }
 }
 
-const viewFor = player => ({ ...Game.view(room, player), dir: room.dir || 1 });
+const viewFor = player => {
+  const v = Game.view(room, player), face = Object.fromEntries(room.players.map(p => [p.id, p.face]));
+  return { ...v, dir: room.dir || 1, players: v.players.map(p => ({ ...p, face: face[p.id] })) };
+};
 // Save the game on this phone, then send everyone the new state.
 function update() {
+  dressAll();
   remember(viewFor(room.players.find(p => p.id === room.host)), room);
   for (const [conn, guest] of guests) {
     if (guest.who) { askWho(conn); continue; }
@@ -184,7 +198,7 @@ function dial() {
       if (peer !== mine) return;
       clearTimeout(retryTimer);
       link = conn; heard = Date.now();
-      conn.send(joining.hello);
+      conn.send({ ...joining.hello, face: myFace() });
     });
     conn.on('data', msg => { if (peer === mine) fromHost(msg); });
     conn.on('close', retry);
@@ -211,7 +225,7 @@ function fromHost(msg) {
     // The host took this seat out of the game. Join again under the same name.
     store.del(APP.key + '-' + joining.code);
     joining.hello = { type: 'join', name: joining.name, pick: true }; joining.name = null;
-    link.send(joining.hello);
+    link.send({ ...joining.hello, face: myFace() });
   } else if (msg.type === 'gone') {
     const code = joining.code;
     store.del(APP.key + '-' + code); home(code);
@@ -356,7 +370,7 @@ function closeForms() { for (const d of document.querySelectorAll('dialog[open]'
 function fitNames() {
   for (const n of document.querySelectorAll('#players .n')) {
     n.style.whiteSpace = 'nowrap'; n.style.fontSize = '';
-    for (let size = 16; n.scrollWidth > n.clientWidth && size >= 12; size--) n.style.fontSize = size + 'px';
+    for (let size = 16; n.scrollWidth > n.clientWidth && size >= 11; size--) n.style.fontSize = size + 'px';
     n.style.whiteSpace = '';
   }
 }
@@ -394,6 +408,7 @@ function drawShell(s, { title, undo, rules = true, sheet = false }) {
   $('lobby').hidden = !lobby || editing; $('game').hidden = lobby || editing;
   $('editHint').hidden = $('done').hidden = !editing;
   drawEditing(s);
+  drawFaces(s);
   $('edit').hidden = !host || editing || over;
   $('undo').hidden = editing || !undo;
   $('openRules').hidden = editing || !rules; $('openSheet').hidden = editing || !sheet;
@@ -466,7 +481,21 @@ function newDialog(id, title) {
 }
 let adding = false, linkSeat = null, linkPhone = null, chosen = null, holding = null, seatsLate = false;
 
+// The home screen's footer, the same in every game. APP.note is a game's own line, such as who it isn't affiliated with.
+function drawFooter() {
+  const line = (...x) => { const p = el('p'); p.append(...x); return p; }, link = (text, to) => { const a = el('a', text); a.href = to; return a; };
+  const coffee = link('Buy me a coffee', 'https://buymeacoffee.com/astrobytes'), legal = el('nav');
+  coffee.className = 'coffee'; coffee.target = '_blank'; coffee.rel = 'noopener noreferrer';
+  coffee.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M17 10h1.5a2.5 2.5 0 0 1 0 5H17"/><path d="M8 3v2.5M12.5 3v2.5"/></svg>');
+  legal.setAttribute('aria-label', 'Legal'); legal.append(link('Terms and Conditions', 'terms.html'), link('Privacy Policy', 'privacy.html'));
+  document.querySelector('#home footer').replaceChildren(coffee, line('Made by Astrobytes'), ...(APP.note ? [line(APP.note)] : []), line('© 2026 Astrobytes. All rights reserved.'), line(`Version ${VERSION}`), legal);
+}
+
 function buildShared() {
+  drawFooter();
+  const row = el('div', null, 'nameRow'), mine = el('button', null, 'myFace'); mine.type = 'button'; mine.id = 'myFace';
+  $('name').before(row); row.append(mine, $('name')); mine.onclick = () => pickFace(null);
+  newDialog('faceDialog', 'Pick your avatar'); drawMyFace();
   const connect = plusRow('connect', 'phone', 'Connect a phone'), add = plusRow('addRow', 'person', 'Add a player'), box = el('div');
   $('addForm').before(connect, add);
   connect.onclick = () => { linkSeat = linkPhone = null; $('connectDialog').dataset.qr = ''; openPanel('connectDialog'); drawConnect(); };
@@ -487,7 +516,7 @@ function drawWho(players) {
   const key = players.map(p => p.id + p.name).join(), send = extra => {
     joining.hello = { type: 'join', name: joining.hello.name, pick: true, ...extra };
     $('whoDialog').close(); setStatus('Connecting…');
-    if (link?.open) link.send(joining.hello); else dial();
+    if (link?.open) link.send({ ...joining.hello, face: myFace() }); else dial();
   };
   if ($('whoDialog').open && $('whoDialog').dataset.key === key) return;
   $('whoDialog').dataset.key = key;
@@ -551,7 +580,7 @@ function drawSeats(box, s, edit) {
   }
   const picked = edit && s.players.find(p => p.id === chosen), hint = text => el('p', text, 'tip');
   const cls = p => `${p.id === s.me ? ' me' : ''}${turn?.now === p.id ? ' now' : turn?.next === p.id ? ' next' : ''}${edit && p.id === chosen ? ' picked' : ''}`;
-  const seat = (p, i, kind) => { const d = el(edit ? 'button' : 'div', null, kind + cls(p)); if (edit) { d.type = 'button'; d.dataset.seat = p.id; d.dataset.at = i; d.setAttribute('aria-pressed', p.id === chosen); } d.append(el('b', i + 1), el('span', nameOf(s, p))); return d; };
+  const seat = (p, i, kind) => { const d = el(edit ? 'button' : 'div', null, kind + cls(p)); if (edit) { d.type = 'button'; d.dataset.seat = p.id; d.dataset.at = i; d.setAttribute('aria-pressed', p.id === chosen); } if (kind === 'seat') { const f = avatar(p.face); f.append(el('b', i + 1)); d.append(f); } else d.append(el('b', i + 1), avatar(p.face)); d.append(el('span', nameOf(s, p), 'nm')); return d; };
   const nextName = turn && s.players.find(p => p.id === turn.next), line = turn && nextName ? `${nextName.id === s.me ? 'You are' : `${nextName.name} is`} next` : '';
   const plane = el('div', null, shape === 'Circle' ? `ring${n > 8 ? ' full' : ''}` : 'chain'); plane.dataset.shape = shape;
   if (shape === 'Circle') {
@@ -572,6 +601,7 @@ function drawSeats(box, s, edit) {
   if (shape === 'List' && n > 1) { const b = el('p', null, 'loop'); b.append(icon('back', 22), el('span', `Then back to ${s.players[0].id === s.me ? 'you' : s.players[0].name}`)); out.push(b); }
   if (picked) {
     out.push(hint(`Tap someone else to swap seats with ${picked.id === s.me ? 'yourself' : picked.name}.`));
+    if (picked.id === s.me || picked.noPhone) { const b = plusRow('seatFace', 'person', 'Change avatar'); b.replaceChild(avatar(picked.face, 'mini'), b.firstChild); b.onclick = () => pickFace(picked.id); out.push(b); }
     if (picked.id !== s.me && (s.phase === 'lobby' || !picked.online || picked.noPhone)) {
       const x = el('button', removing === picked.id ? 'Tap again to remove' : `Remove ${picked.name}`, 'cta take'); x.type = 'button';
       x.onclick = () => { clearTimeout(removeTimer); if (s.phase === 'lobby' || removing === picked.id) { removing = chosen = null; act('remove', { id: picked.id }); return; } removing = picked.id; render(); removeTimer = setTimeout(() => { removing = null; render(); }, 3000); };
@@ -587,15 +617,15 @@ function drawSeats(box, s, edit) {
 
 // Put everyone around the circle with this phone's owner at the bottom, like looking down at the table.
 function placeSeats(plane, s) {
-  if (plane.dataset.shape !== 'Circle') { for (const x of plane.querySelectorAll('.link-row>span')) shrink(x, 17); return; }
+  if (plane.dataset.shape !== 'Circle') { for (const x of plane.querySelectorAll('.nm')) shrink(x, 17); return; }
   const n = s.players.length, W = plane.clientWidth, full = n > 8, w = Math.min(92, W / 3.4), rx = W / 2 - w / 2 + 2, ry = full ? 172 : 140, mine = Math.max(0, s.players.findIndex(p => p.id === s.me)), top = 34;
-  const table = plane.querySelector('.disc'), size = Math.min(rx, ry) * 2 - (full ? 92 : 104);
+  const table = plane.querySelector('.disc'), size = Math.min(rx, ry) * 2 - (full ? 98 : 112);
   plane.style.height = ry * 2 + 80 + 'px';
   Object.assign(table.style, { width: size + 'px', height: size + 'px', left: (W - size) / 2 + 'px', top: top + ry - size / 2 + 'px' });
   plane.querySelectorAll('.seat').forEach((d, i) => {
     const a = Math.PI / 2 + (i - mine) * (s.dir || 1) * 2 * Math.PI / n;
     d.style.width = w + 'px'; d.style.left = W / 2 + rx * Math.cos(a) + 'px'; d.style.top = top + ry + ry * Math.sin(a) + 'px';
-    shrink(d.querySelector('span'), 15);
+    shrink(d.querySelector('.nm'), 15);
   });
   const name = table.querySelector('strong'); if (name) shrink(name, 30, 14);
 }
@@ -604,6 +634,81 @@ function shrink(e, from, least = 11) {
   for (let z = from; z >= least; z--) { e.style.fontSize = z + 'px'; if (e.scrollWidth <= e.clientWidth) break; }
   if (e.scrollWidth > e.clientWidth) e.style.fontSize = Math.max(least, from - 3) + 'px';
   e.style.whiteSpace = '';
+}
+
+// ---- Avatars. Each one belongs to one person per game, and the host's phone keeps track. ----
+const faceIds = () => Object.keys(window.AVATARS || {});
+const anyFace = from => from[Math.floor(Math.random() * from.length)];
+// The one this phone's owner likes, shared by every game.
+function myFace() {
+  let f = store.get('astrobytes-face');
+  if (!window.AVATARS?.[f] && faceIds().length) store.set('astrobytes-face', f = anyFace(faceIds()));
+  return f;
+}
+function wearFace(player, face) {
+  if (!faceIds().includes(face) || room.players.some(p => p !== player && p.face === face)) return false;
+  player.face = face;
+  return true;
+}
+// Anyone without an avatar, or sharing one, gets a random free one.
+function dressAll() {
+  const used = new Set();
+  for (const p of room.players) { if (p.face && !used.has(p.face)) used.add(p.face); else p.face = null; }
+  for (const p of room.players) if (!p.face) { p.face = anyFace(faceIds().filter(f => !used.has(f))) || null; if (p.face) used.add(p.face); }
+}
+function avatar(id, cls = '') {
+  const e = el('span', null, `face ${cls}`), a = window.AVATARS?.[id];
+  if (a) { e.style.background = a[1]; e.innerHTML = `<svg viewBox="0 0 100 100" aria-hidden="true">${a[2]}</svg>`; }
+  return e;
+}
+function drawMyFace() {
+  if (!$('myFace')) return;
+  const f = myFace(), pen = el('span', null, 'pen');
+  pen.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z"/></svg>';
+  $('myFace').replaceChildren(avatar(f), pen); $('myFace').setAttribute('aria-label', `Change your avatar${window.AVATARS?.[f] ? `, now ${window.AVATARS[f][0]}` : ''}`);
+}
+// Your own avatar can be tapped to change it, and the host can tap one for someone without a phone.
+function drawFaces(s) {
+  for (const e of document.querySelectorAll('#table [data-face],#game [data-face]')) {
+    const ids = e.dataset.face.split(','), tile = e.classList.contains('p');
+    const faces = ids.map(id => s.players.find(p => p.id === id)).filter(Boolean).map(p => {
+      const f = avatar(p.face, tile ? '' : 'mini');
+      if (p.id === s.me || (s.host === s.me && p.noPhone)) {
+        f.classList.add('mine'); f.setAttribute('role', 'button'); f.tabIndex = 0; f.setAttribute('aria-label', p.id === s.me ? 'Change your avatar' : `Change ${p.name}'s avatar`);
+        f.onclick = x => { x.stopPropagation(); x.preventDefault(); pickFace(p.id); };
+        f.onkeydown = x => { if (x.key === 'Enter' || x.key === ' ') f.onclick(x); };
+      }
+      return f;
+    });
+    (e.querySelector(':scope>.top') || e).prepend(...faces);
+    if (!tile) continue;
+    // Where a long name would be split in the middle of a word, the avatar moves down beside the note.
+    const n = e.querySelector('.n'), note = e.querySelector('.who small');
+    n.style.overflowWrap = 'normal'; n.style.fontSize = '11px';
+    if (n.scrollWidth > n.clientWidth) { faces[0].classList.add('mini'); if (note) note.prepend(faces[0]); else faces[0].remove(); }
+    n.style.overflowWrap = n.style.fontSize = '';
+  }
+  if ($('faceDialog').open) drawAvatars();
+}
+let dressing = null;                          // whose avatar is being picked, or null on the home screen
+function pickFace(id) { dressing = id; openPanel('faceDialog'); drawAvatars(); }
+function drawAvatars() {
+  const s = dressing && state, who = s && s.players.find(p => p.id === dressing), me = !who || who.id === s.me, now = who ? who.face : myFace();
+  if (dressing && !who) return $('faceDialog').close();
+  $('faceDialogTitle').textContent = me ? 'Pick your avatar' : 'Pick an avatar';
+  const grid = el('div', null, 'faces');
+  for (const f of faceIds()) {
+    const b = el('button'), owner = s && s.players.find(p => p.face === f && p !== who), name = window.AVATARS[f][0];
+    b.type = 'button'; b.append(avatar(f)); b.setAttribute('aria-pressed', f === now); b.disabled = !!owner; b.setAttribute('aria-label', owner ? `${name}, taken by ${owner.name}` : name);
+    b.onclick = () => {
+      if (me) { store.set('astrobytes-face', f); drawMyFace(); }
+      $('faceDialog').close();
+      if (!who) return;
+      if (room) { wearFace(room.players.find(p => p.id === who.id), f); update(); } else if (link?.open) link.send({ type: 'face', face: f }); else showError('Not connected to the host yet.');
+    };
+    grid.append(b);
+  }
+  $('faceDialogBody').replaceChildren(...(me ? [] : [el('p', `For ${who.name}`, 'mid')]), grid, ...(s && s.players.length > 1 ? [el('p', 'Faded ones are taken in this game.', 'tip')] : []));
 }
 
 // Every game already has a one-step move, so longer moves are made of those.
