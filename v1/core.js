@@ -282,7 +282,7 @@ const inHistory = g => g.kept || (g.room && g.phase !== 'lobby' && g.phase !== '
 
 function remember(view, fullGame, keep = false) {
   const entry = {
-    id: view.gameId, saved: Date.now(), code: view.code, title: view.title, low: view.low, phase: view.phase, progress: view.progress,
+    id: view.gameId, saved: Date.now(), code: view.code, title: view.title, low: view.low, cash: view.opts?.cash, phase: view.phase, progress: view.progress,
     // Team games save a line for each team.
     players: (view.sides || view.players).map(p => ({ name: p.name, score: p.score, won: !!p.won, me: !!p.id && p.id === view.me })), count: view.players.length, room: fullGame,
     kept: view.phase === 'over' && (keep || isKept(view.gameId)),
@@ -311,7 +311,7 @@ function drawHistory() {
     const body = el('div'), scores = el('ol'), buttons = el('div', null, 'row');
     for (const p of ranked) {
       const li = el('li');
-      li.append(el('span', p.name + (p.me ? ' (you)' : '')), el('b', p.score.toLocaleString()));
+      li.append(el('span', p.name + (p.me ? ' (you)' : '')), el('b', g.cash && p.score ? `$${p.score.toLocaleString('en-US')}k` : p.score.toLocaleString()));
       scores.append(li);
     }
     if (!over) {
@@ -367,10 +367,12 @@ function editButtons(li, s, p, i, count) {
 function closeForms() { for (const d of document.querySelectorAll('dialog[open]')) d.close(); }
 
 // Names are never cut off: shrink a long one until it fits on a line, then let it wrap.
+// Whether text is wider than its box, to a fraction of a pixel. scrollWidth rounds, which let names split.
+const spills = e => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect().width > e.getBoundingClientRect().width + .05; };
 function fitNames() {
   for (const n of document.querySelectorAll('#players .n')) {
     n.style.whiteSpace = 'nowrap'; n.style.fontSize = '';
-    for (let size = 16; n.scrollWidth > n.clientWidth && size >= 11; size--) n.style.fontSize = size + 'px';
+    for (let size = 16; spills(n) && size >= 11; size--) n.style.fontSize = size + 'px';
     n.style.whiteSpace = '';
   }
 }
@@ -401,7 +403,7 @@ function ruleWriter() {
 }
 
 // The parts of the screen every game shares. Returns false when there's nothing more to draw.
-function drawShell(s, { title, undo, rules = true, sheet = false }) {
+function drawShell(s, { title, sub = '', undo, rules = true, sheet = false }) {
   const host = s.host === s.me, lobby = s.phase === 'lobby', over = s.phase === 'over';
   if (!host || over) editing = false;
   $('home').hidden = $('history').hidden = true; $('table').hidden = false; $('bar').hidden = false;
@@ -413,6 +415,7 @@ function drawShell(s, { title, undo, rules = true, sheet = false }) {
   $('undo').hidden = editing || !undo;
   $('openRules').hidden = editing || !rules; $('openSheet').hidden = editing || !sheet;
   $('title').textContent = editing ? APP.ordered ? 'Seats' : 'Players' : lobby ? 'New game' : title;
+  if (sub && !editing && !lobby) $('title').append(el('small', sub));
   $('leave').setAttribute('aria-label', editing ? 'Done' : 'Leave game');
   $('gameCode').hidden = lobby || editing;
   $('gameCode').lastElementChild.textContent = s.code;
@@ -631,8 +634,8 @@ function placeSeats(plane, s) {
 }
 function shrink(e, from, least = 11) {
   e.style.whiteSpace = 'nowrap';
-  for (let z = from; z >= least; z--) { e.style.fontSize = z + 'px'; if (e.scrollWidth <= e.clientWidth) break; }
-  if (e.scrollWidth > e.clientWidth) e.style.fontSize = Math.max(least, from - 3) + 'px';
+  for (let z = from; z >= least; z--) { e.style.fontSize = z + 'px'; if (!spills(e)) break; }
+  if (spills(e)) e.style.fontSize = Math.max(least, from - 3) + 'px';
   e.style.whiteSpace = '';
 }
 
@@ -684,8 +687,12 @@ function drawFaces(s) {
     if (!tile) continue;
     // Where a long name would be split in the middle of a word, the avatar moves down beside the note.
     const n = e.querySelector('.n'), note = e.querySelector('.who small');
-    n.style.overflowWrap = 'normal'; n.style.fontSize = '11px';
-    if (n.scrollWidth > n.clientWidth) { faces[0].classList.add('mini'); if (note) note.prepend(faces[0]); else faces[0].remove(); }
+    n.style.overflowWrap = 'normal'; n.style.fontSize = '13px';
+    // First the score moves down to make room, then the avatar.
+    const score = e.querySelector(':scope>b');
+    if (note && score && e.querySelector(':scope>button') && spills(n)) note.prepend(score, ' ');
+    n.style.fontSize = '11px';
+    if (spills(n)) { faces[0].classList.add('mini'); if (note) note.prepend(faces[0]); else faces[0].remove(); }
     n.style.overflowWrap = n.style.fontSize = '';
   }
   if ($('faceDialog').open) drawAvatars();

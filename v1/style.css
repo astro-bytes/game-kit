@@ -258,3 +258,5 @@ div.seat{cursor:default}
 .faces button:disabled{background:none;filter:grayscale(1);opacity:.32}
 .person>.face+span{flex:1 1 56px;text-align:left}
 div.name[data-face],div.plain[data-face]{display:flex;align-items:center;margin-block:3px}
+#title small{display:block;font-size:15px;font-weight:500;color:var(--soft);margin-top:1px}
+.p:has(>.face) small b{font-size:15px;margin:0 3px 0 0}
