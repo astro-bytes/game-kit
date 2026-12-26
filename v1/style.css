@@ -260,3 +260,6 @@ div.seat{cursor:default}
 div.name[data-face],div.plain[data-face]{display:flex;align-items:center;margin-block:3px}
 #title small{display:block;font-size:15px;font-weight:500;color:var(--soft);margin-top:1px}
 .p:has(>.face) small b{font-size:15px;margin:0 3px 0 0}
+#createForm{margin-top:14px}#createForm .tip{margin-top:6px}
+#home a.link{text-decoration:none;border-radius:14px}.withIcon{display:flex;align-items:center;gap:12px}
+#invite[hidden]{display:none}

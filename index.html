@@ -1,4 +1,53 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Astrobytes Game Kit</title>
-<style>body{font:18px/1.5 system-ui,sans-serif;max-width:32em;margin:15vh auto;padding:0 20px}</style></head>
-<body><h1>Astrobytes Game Kit</h1><p>This is the code our game-night apps share. Looking for the games? <a href="https://astrobytes.me/games/">They're all here.</a></p></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Game Night</title>
+<meta name="description" content="Ten free game-night apps for phones, with or without internet.">
+<link rel="canonical" href="https://astrobytes.me/games/">
+<meta name="theme-color" content="#1b2030">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Game Night">
+<link rel="stylesheet" href="v1/style.css">
+<style>
+:root{--main:#1b2030;--deep:#0f1320;--gold:#ffd23f;--ink:#14182a;--soft:#cfd5e6}
+h1.big{font-size:46px;margin:14px 0 14px}
+.hub{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px}
+.hub a{display:grid;place-items:center;text-align:center;min-height:84px;padding:8px;color:#fff;text-decoration:none;font-weight:800;font-size:18px;line-height:1.15;border-radius:16px;box-shadow:inset 0 0 0 2px #ffffff40}
+.lead{text-align:center;margin:14px 8px 18px}
+.steps{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.steps li{display:flex;align-items:center;gap:12px;background:var(--deep);border-radius:16px;padding:12px 14px;min-height:70px;font-weight:700;line-height:1.25;margin:0}
+.steps b{width:34px;height:34px;border-radius:50%;background:#fff;color:var(--ink);display:grid;place-items:center;font-weight:900;flex:none}
+.steps small{display:block;font-size:14px;font-weight:500;color:var(--soft);margin-top:2px}.steps svg{flex:none}
+.saved{display:flex;align-items:center;gap:14px;background:var(--deep);border-radius:16px;padding:14px 16px;font-weight:800;font-size:18px;box-shadow:inset 0 0 0 3px var(--gold)}
+.saved svg{color:var(--gold)}
+</style>
+</head>
+<body>
+<div id="cap"></div>
+<main>
+  <h1 class="big">Game Night</h1>
+  <div class="hub">
+    <a href="../bank/" style="background:#a8142a">Bank</a>
+    <a href="../tally-ho-ho/" style="background:#0a5a5e">Tally Ho Ho</a>
+    <a href="../track-record/" style="background:#1c4a93">Track Record</a>
+    <a href="../roll-call/" style="background:#5b2a86">Roll Call</a>
+    <a href="../fishbowl/" style="background:#a93608">Fishbowl</a>
+    <a href="../bunco/" style="background:#a3195b">Bunco</a>
+    <a href="../sketchy-business/" style="background:#333b47">Sketchy Business</a>
+    <a href="../just-a-phase/" style="background:#2c3073">Just a Phase</a>
+    <a href="../hearts/" style="background:#17623f">Hearts</a>
+    <a href="../round-up/" style="background:#4f5a12">Round Up</a>
+  </div>
+  <button id="open" class="cta" hidden></button>
+</main>
+<dialog id="save" aria-labelledby="saveTitle"><div class="bar"><button id="close" aria-label="Close">✕</button><h1 id="saveTitle">Save for offline</h1></div><div id="body"></div></dialog>
+<div id="err" role="status" hidden></div>
+<script src="v1/offline.js"></script>
+<script src="night.js"></script>
+</body>
+</html>

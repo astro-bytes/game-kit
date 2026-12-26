@@ -66,8 +66,8 @@ function openHostPeer() {
     conn.on('close', () => dropGuest(conn));
     conn.on('error', () => dropGuest(conn));
   });
-  mine.on('disconnected', () => { if (peer === mine) { setStatus('Offline. New players can’t join yet…'); retry(); } });
-  mine.on('error', err => { if (peer === mine && (mine.disconnected || mine.destroyed)) { setStatus('Connecting…'); retry(); } });
+  mine.on('disconnected', () => { if (peer === mine) { setStatus(navigator.onLine ? 'Offline. New players can’t join yet…' : ''); retry(); } });
+  mine.on('error', err => { if (peer === mine && (mine.disconnected || mine.destroyed)) { setStatus(navigator.onLine ? 'Connecting…' : ''); retry(); } });
 }
 
 function checkHost() {
@@ -412,6 +412,8 @@ function drawShell(s, { title, sub = '', undo, rules = true, sheet = false }) {
   drawEditing(s);
   drawFaces(s);
   $('edit').hidden = !host || editing || over;
+  // No second heading when the title already says it.
+  $('listTitle').hidden = editing || $('listTitle').textContent === title;
   $('undo').hidden = editing || !undo;
   $('openRules').hidden = editing || !rules; $('openSheet').hidden = editing || !sheet;
   $('title').textContent = editing ? APP.ordered ? 'Seats' : 'Players' : lobby ? 'New game' : title;
@@ -424,6 +426,8 @@ function drawShell(s, { title, sub = '', undo, rules = true, sheet = false }) {
   const kept = over && isKept(s.gameId);
   $('save').disabled = kept; $('save').textContent = kept ? 'Saved ✓' : 'Save scores';
   fitNames();
+  const alone = host && !navigator.onLine;
+  $('invite').hidden = $('share').hidden = alone; if (alone) $('gameCode').hidden = true;
   if (lobby) {
     $('code').textContent = s.code;
     drawInvite(s.code);
@@ -468,6 +472,7 @@ function sheetCards(items, title) {
 
 // ---- Adding people and connecting their phones ----
 const ICONS = {
+  save: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
   phone: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
   person: '<circle cx="10" cy="8" r="4"/><path d="M3 20a7 7 0 0 1 14 0M19 8v6M16 11h6"/>',
   back: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
@@ -494,8 +499,24 @@ function drawFooter() {
   document.querySelector('#home footer').replaceChildren(coffee, line('Made by Astrobytes'), ...(APP.note ? [line(APP.note)] : []), line('© 2026 Astrobytes. All rights reserved.'), line(`Version ${VERSION}`), legal);
 }
 
+// Saving for offline is up to each person. Game Night's page does the saving, and it saves every game at once.
+const KIT = new URL('../', document.currentScript.src).href;
+function drawOffline() {
+  let saved = 0; try { saved = Number(localStorage.getItem('astrobytes-saved')) || 0; } catch { /* private browsing */ }
+  const more = document.querySelector('#home .more'), inApp = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  if (saved || inApp) more.href = KIT;
+  if (!saved && !inApp && 'serviceWorker' in navigator) {
+    const a = el('a', null, 'link'), t = el('span', null, 'withIcon'); a.id = 'saveOffline'; a.href = KIT + '#save';
+    t.append(icon('save'), 'Save for offline'); a.append(t); more.before(a);
+  }
+  // Keep a saved copy up to date, at most once an hour.
+  if (saved && navigator.onLine && Date.now() - saved > 3600e3) {
+    const js = el('script'); js.src = KIT + 'v1/offline.js'; js.onload = () => Offline.save().catch(() => {}); document.head.append(js);
+  }
+}
+
 function buildShared() {
-  drawFooter();
+  drawFooter(); drawOffline();
   const row = el('div', null, 'nameRow'), mine = el('button', null, 'myFace'); mine.type = 'button'; mine.id = 'myFace';
   $('name').before(row); row.append(mine, $('name')); mine.onclick = () => pickFace(null);
   newDialog('faceDialog', 'Pick your avatar'); drawMyFace();
@@ -541,8 +562,8 @@ function drawConnect() {
     go.disabled = !to || !by;
     go.onclick = () => { if (connectPhone(to.id, by.id)) { $('connectDialog').close(); showError(`${to.name} is on their own phone now.`); } };
     out.push(pick(phones, by, id => { linkPhone = id; }), go);
-    if (to && by) out.push(el('p', `They become one player, and ${to.name} keeps the spot${s.phase === 'lobby' ? '' : ' and score'}.${by.score ? ` ${by.name}'s own score goes away.` : ''}`, 'tip'));
-  } else out.push(el('p', "No one has joined by phone yet. Show them the QR code, and they'll be asked who they are."));
+    if (to && by) out.push(el('p', `${to.name} keeps the spot${s.phase === 'lobby' ? '' : ' and score'}.${by.score ? ` ${by.name}'s own score goes away.` : ''}`, 'tip'));
+  } else out.push(el('p', 'Have them scan this and pick their name.'));
   if ($('connectDialog').dataset.qr || !phones.length) {
     const box = el('div', null, 'scan'), qr = qrcode(0, 'M');
     qr.addData(inviteUrl(s.code)); qr.make(); box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 12, scalable: true });
@@ -603,15 +624,14 @@ function drawSeats(box, s, edit) {
   out.push(plane);
   if (shape === 'List' && n > 1) { const b = el('p', null, 'loop'); b.append(icon('back', 22), el('span', `Then back to ${s.players[0].id === s.me ? 'you' : s.players[0].name}`)); out.push(b); }
   if (picked) {
-    out.push(hint(`Tap someone else to swap seats with ${picked.id === s.me ? 'yourself' : picked.name}.`));
+    out.push(hint(`Tap who to swap with ${picked.id === s.me ? 'you' : picked.name}`));
     if (picked.id === s.me || picked.noPhone) { const b = plusRow('seatFace', 'person', 'Change avatar'); b.replaceChild(avatar(picked.face, 'mini'), b.firstChild); b.onclick = () => pickFace(picked.id); out.push(b); }
     if (picked.id !== s.me && (s.phase === 'lobby' || !picked.online || picked.noPhone)) {
       const x = el('button', removing === picked.id ? 'Tap again to remove' : `Remove ${picked.name}`, 'cta take'); x.type = 'button';
       x.onclick = () => { clearTimeout(removeTimer); if (s.phase === 'lobby' || removing === picked.id) { removing = chosen = null; act('remove', { id: picked.id }); return; } removing = picked.id; render(); removeTimer = setTimeout(() => { removing = null; render(); }, 3000); };
       out.push(x);
     }
-  } else if (edit && n > 1) out.push(hint(shape === 'List' ? `${n > CROWD ? 'Drag the lines on the right' : 'Drag a row'} to change the order.` : `Drag people to where they're sitting.${n > 2 ? ' Tap the arrow to go the other way.' : ''}`));
-  if (!edit && turn && shape === 'Circle') out.push(hint('Filled in is up now. Outlined is next.'));
+  } else if (edit && n > 1) out.push(hint(shape === 'List' ? 'Drag to change the order' : 'Drag people to their seats'));
   if (APP.seatNote && n > 1) out.push(hint(APP.seatNote));
   if (edit && n < 2) out.push(hint('People show up here as they join.'));
   box.replaceChildren(...out);
@@ -715,7 +735,7 @@ function drawAvatars() {
     };
     grid.append(b);
   }
-  $('faceDialogBody').replaceChildren(...(me ? [] : [el('p', `For ${who.name}`, 'mid')]), grid, ...(s && s.players.length > 1 ? [el('p', 'Faded ones are taken in this game.', 'tip')] : []));
+  $('faceDialogBody').replaceChildren(...(me ? [] : [el('p', `For ${who.name}`, 'mid')]), grid, ...(s && s.players.length > 1 ? [el('p', 'Faded ones are taken', 'tip')] : []));
 }
 
 // Every game already has a one-step move, so longer moves are made of those.
@@ -884,6 +904,8 @@ function openFromLink() {
   else home(code);
 }
 // Call once the game's own code has loaded.
+for (const change of ['online', 'offline']) addEventListener(change, () => { if (room) setStatus(''); if (state) render(); });
+
 function boot() {
   buildShared();
   $('name').value = store.get(APP.key + '-name') || '';
