@@ -115,14 +115,17 @@ function fromGuest(conn, msg) {
     if (msg.type === 'join' || msg.type === 'resume') {
       if (guest && !guest.who) return;
       if (msg.type === 'join') freeSeat(msg.name);
-      const added = room.players.filter(p => p.noPhone), known = room.players.some(p => sameName(p.name, msg.name));
+      const added = room.players.filter(isFree), known = room.players.some(p => sameName(p.name, msg.name));
       let player = msg.type === 'join' ? added.find(p => p.id === msg.as) : room.players.find(p => p.token === msg.token && p.id !== room.host);
       if (player && msg.type === 'join') { player.noPhone = false; player.token = newToken(); }
-      else if (msg.type === 'join' && msg.pick && !msg.fresh && !known && added.length) {
-        // The host may have added them already, so ask before making a second player.
+      else if (msg.type === 'join' && (msg.as || (msg.pick && !msg.fresh && !known && added.length))) {
+        // They may already have a seat (added by the host, or back on another phone), so ask before making a second player.
         guests.set(conn, { who: true, heard: Date.now() });
         return askWho(conn);
-      } else if (msg.type === 'join') player = Game.join(room, msg.name);
+      } else if (msg.type === 'join') {
+        const n = room.players.length; player = Game.join(room, msg.name);
+        if (room.players.length > n && room.phase !== 'lobby') player.late = room.gameId;
+      }
       if (!player) return tell(conn, { type: 'gone' });
       for (const [other, g] of guests) if (g.token === player.token) { guests.delete(other); other.close(); }
       guests.set(conn, { token: player.token, heard: Date.now() });
@@ -147,14 +150,19 @@ function fromGuest(conn, msg) {
 }
 
 const sameName = (a, b) => { const n = x => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase(); return n(a) === n(b); };
-const askWho = conn => tell(conn, { type: 'who', players: room.players.filter(p => p.noPhone).map(p => ({ id: p.id, name: p.name })) });
+// A seat nobody's phone is using: added by hand, or their phone dropped off.
+const isFree = p => p.noPhone || !p.online;
+const askWho = conn => tell(conn, { type: 'who', players: room.players.filter(p => isFree(p) && p.id !== room.host).map(p => ({ id: p.id, name: p.name, face: p.face })) });
+// A second copy of someone goes away when their phone moves to the right seat. Anyone else keeps their own seat and score.
+const isCopy = (keep, extra) => keep.noPhone || room.phase === 'lobby' || extra.late === room.gameId;
 
-// The host matches someone who joined by phone with a player added by hand. The added player keeps the seat and score.
+// The host moves a phone to the right seat. That seat keeps its score.
 function connectPhone(seatId, phoneId) {
-  const host = room.players.find(p => p.id === room.host), keep = room.players.find(p => p.id === seatId && p.noPhone), extra = room.players.find(p => p.id === phoneId && !p.noPhone && p !== host);
+  const host = room.players.find(p => p.id === room.host), keep = room.players.find(p => p.id === seatId && p.id !== room.host && isFree(p)), extra = room.players.find(p => p.id === phoneId && !isFree(p) && p !== host);
   if (!keep || !extra) return showError('That changed. Pick again.');
   const token = extra.token, face = extra.face;
-  try { Game.act(room, host, 'remove', { id: extra.id }); } catch (err) { return showError(err.message); }
+  if (isCopy(keep, extra)) { try { Game.act(room, host, 'remove', { id: extra.id }); } catch (err) { return showError(err.message); } }
+  else Object.assign(extra, { token: newToken(), online: false });
   Object.assign(keep, { token, noPhone: false, online: true });
   wearFace(keep, face);
   for (const [conn, g] of guests) if (g.token === token) tell(conn, { type: 'seat', token, name: keep.name });
@@ -454,6 +462,22 @@ function ruleWriter() {
 }
 
 // The parts of the screen every game shares. Returns false when there's nothing more to draw.
+// ---- Pause ----
+// Games with a clock say `paused` and how much time is `left`. Anyone can pause, and anyone can start it again.
+function drawPause(s) {
+  if (!$('paused')) {
+    const box = el('div'), go = el('button', 'Resume', 'gold'), b = el('button', 'Pause', 'link');
+    box.id = 'paused'; box.innerHTML = '<svg viewBox="0 0 24 24" width="84" height="84" fill="currentColor" aria-hidden="true"><rect x="5" y="3" width="5" height="18" rx="1.5"/><rect x="14" y="3" width="5" height="18" rx="1.5"/></svg>';
+    go.type = b.type = 'button'; b.id = 'pauseGame'; box.append(el('h2', 'Paused'), el('p'), go); $('game').prepend(box);
+    go.onclick = () => act('pause', { on: false }); b.onclick = () => act('pause', { on: true });
+    $('edit').before(b);
+  }
+  const left = Math.ceil((s.left || 0) / 1000);
+  $('game').classList.toggle('paused', !!s.paused);
+  $('paused').querySelector('p').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left`;
+  $('pauseGame').hidden = editing || s.paused !== false || s.left == null;
+}
+
 function drawShell(s, { title, sub = '', undo, rules = true, sheet = false }) {
   const host = s.host === s.me, lobby = s.phase === 'lobby', over = s.phase === 'over';
   if (!host || over) editing = false;
@@ -465,7 +489,8 @@ function drawShell(s, { title, sub = '', undo, rules = true, sheet = false }) {
   $('edit').hidden = !host || editing || over;
   // No second heading when the title already says it.
   $('listTitle').hidden = editing || $('listTitle').textContent === title;
-  $('undo').hidden = editing || !undo;
+  $('undo').hidden = editing || !undo || !!s.paused;
+  drawPause(s);
   $('openRules').hidden = editing || !rules; $('openSheet').hidden = editing || !sheet;
   $('title').textContent = editing ? APP.ordered ? 'Seats' : 'Players' : lobby ? 'New game' : title;
   if (sub && !editing && !lobby) $('title').append(el('small', sub));
@@ -607,8 +632,9 @@ function drawWho(players) {
   openPanel('whoDialog');
 }
 
+const freeSeats = s => s.players.filter(p => p.id !== s.me && isFree(p)), usedPhones = s => s.players.filter(p => p.id !== s.me && !isFree(p));
 function drawConnect() {
-  const s = state, seats = s.players.filter(p => p.noPhone), phones = s.players.filter(p => !p.noPhone && p.online && p.id !== s.me), out = [];
+  const s = state, seats = freeSeats(s), phones = usedPhones(s), out = [];
   if (!seats.length) return $('connectDialog').close();
   const find = (from, id) => from.find(p => p.id === id) || (from.length === 1 ? from[0] : null), to = find(seats, linkSeat), by = find(phones, linkPhone);
   const pick = (from, on, set) => { const d = el('div', null, 'tiles'); for (const p of from) { const b = el('button', p.name); b.setAttribute('aria-pressed', p === on); b.onclick = () => { set(p.id); drawConnect(); }; d.append(b); } return d; };
@@ -618,9 +644,9 @@ function drawConnect() {
     go.disabled = !to || !by;
     go.onclick = () => { if (connectPhone(to.id, by.id)) { $('connectDialog').close(); showError(`${to.name} is on their own phone now.`); } };
     out.push(pick(phones, by, id => { linkPhone = id; }), go);
-    if (to && by) out.push(el('p', `${to.name} keeps the spot${s.phase === 'lobby' ? '' : ' and score'}.${by.score ? ` ${by.name}'s own score goes away.` : ''}`, 'tip'));
+    if (to && by) out.push(el('p', `${to.name} keeps the spot${s.phase === 'lobby' ? '' : ' and score'}.${!isCopy(to, room.players.find(p => p.id === by.id) || by) ? ` ${by.name}'s seat stays open.` : by.score ? ` ${by.name}'s own score goes away.` : ''}`, 'tip'));
   } else out.push(el('p', 'Have them scan this and pick their name.'));
-  if ($('connectDialog').dataset.qr || !phones.length) {
+  if (noNet) { /* no server, so the invite can't work */ } else if ($('connectDialog').dataset.qr || !phones.length) {
     const box = el('div', null, 'scan'), qr = qrcode(0, 'M');
     qr.addData(inviteUrl(s.code)); qr.make(); box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 12, scalable: true });
     out.push(box, el('p', `Game code ${s.code}`, 'mid'));
@@ -633,7 +659,7 @@ function drawEditing(s) {
   const canAdd = !APP.phonesOnly;
   $('addPhone').hidden = s.host !== s.me || !noNet || !(editing || s.phase === 'lobby');
   $(editing ? 'connect' : 'openSetup').before($('addPhone'));
-  $('connect').hidden = !editing || (s.host === s.me && noNet) || !s.players.some(p => p.noPhone);
+  $('connect').hidden = !editing || s.host !== s.me || !freeSeats(s).length || (noNet && !usedPhones(s).length);
   $('addRow').hidden = !editing || !canAdd || adding; $('addForm').hidden = !editing || !canAdd || !adding;
   if ($('connectDialog').open) { if (editing) drawConnect(); else $('connectDialog').close(); }
   if (!APP.ordered) return;

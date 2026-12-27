@@ -277,3 +277,8 @@ dialog:focus,dialog:focus-visible{outline:none}
 .k3{left:14%;bottom:14%;border-width:0 0 5px 5px!important;border-radius:0 0 0 14px}.k4{right:14%;bottom:14%;border-width:0 5px 5px 0!important;border-radius:0 0 14px}
 #scanDialog .mid{font-size:18px}
 #scanDialogTitle small{display:block;font-size:14px;font-weight:600;color:var(--soft);margin-top:2px}
+/* Pause */
+#game.paused>:not(#paused),#game:not(.paused)>#paused{display:none!important}
+#paused{display:flex;flex-direction:column;align-items:center;gap:6px;padding:56px 0 32px;text-align:center}
+#paused svg{color:var(--gold)}#paused h2{font-size:40px;font-weight:900;color:inherit;margin:10px 0 0}#paused p{margin:0 0 26px;font-size:18px;color:var(--soft)}#paused button{min-height:60px;font-size:20px}
+#pauseGame{--icon:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%222%22 stroke-linejoin=%22round%22%3E%3Crect x=%226%22 y=%224.5%22 width=%224%22 height=%2215%22 rx=%221%22/%3E%3Crect x=%2214%22 y=%224.5%22 width=%224%22 height=%2215%22 rx=%221%22/%3E%3C/svg%3E")}
