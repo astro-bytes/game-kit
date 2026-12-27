@@ -594,6 +594,7 @@ function drawOffline() {
 
 function buildShared() {
   drawFooter(); drawOffline();
+  const version = el('p', `Version ${VERSION}`, 'tip'); version.id = 'helpVersion'; $('help').append(version);
   const phone = plusRow('addPhone', 'scan', 'Add a phone'), scan = el('div'), go = el('button', null, 'gold'); go.type = 'button';
   phone.hidden = true; phone.onclick = () => withScan(s => s.addPhone()); $('addForm').before(phone);
   scan.id = 'scanJoin'; go.append(icon('scan'), "Scan the host's phone"); go.onclick = () => withScan(s => s.join());

@@ -57,6 +57,7 @@ button:disabled{background:var(--deep);color:var(--soft);cursor:default}
 .p .n{display:block;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
 .p small{display:block;font-size:14px;line-height:1.25}
 .p b{font-size:20px;font-variant-numeric:tabular-nums}
+.p b small{display:block;font-size:13px;font-weight:600;line-height:1.1;text-align:right}
 .p .proxy{width:auto;min-height:44px;padding:0 9px;border-radius:10px;flex:none;margin-right:-4px}
 .many .p{min-height:44px;padding-block:2px}
 .many .p .n,.many .p small{line-height:1.15}
