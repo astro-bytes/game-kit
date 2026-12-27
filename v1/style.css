@@ -263,3 +263,4 @@ div.name[data-face],div.plain[data-face]{display:flex;align-items:center;margin-
 #createForm{margin-top:14px}#createForm .tip{margin-top:6px}
 #home a.link{text-decoration:none;border-radius:14px}.withIcon{display:flex;align-items:center;gap:12px}
 #invite[hidden]{display:none}
+dialog:focus,dialog:focus-visible{outline:none}
