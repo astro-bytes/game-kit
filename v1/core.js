@@ -517,25 +517,58 @@ function drawShell(s, { title, sub = '', undo, rules = true, sheet = false }) {
 // ---- Score sheets ----
 // A grid with a column for each player or team. Totals sit right under the names, the leader's total is
 // gold, and your own column is shaded all the way down.
+// It tries the roomiest layout first: names level, then shorter notes, then names sideways, and with too many
+// people for one row, half of them go underneath. A cell's `short` is its note for when space runs out.
+// Returns whether it used the short notes.
+const ROOM = 5;                               // the least space between two columns, in pixels
 function sheetGrid(corner, heads, rows) {
   const table = $('sheetTable');
-  const line = (label, cells, cls) => {
-    const tr = el('tr', null, cls); tr.append(el('th', label));
-    cells.forEach((c, i) => { const td = el('td', null, `${heads[i].me ? 'me ' : ''}${c.mark || ''}`), v = el('span', c.text, 'v'); td.append(v); if (c.sub) td.append(el('small', c.sub)); tr.append(td); });
-    return tr;
+  const layout = (parts, short, side) => {
+    const size = Math.ceil(heads.length / parts), out = [];
+    for (let from = 0; from < heads.length; from += size) {
+      const some = heads.slice(from, from + size), spare = size - some.length;
+      const pad = tr => { for (let k = 0; k < spare; k++) tr.append(el('td')); return tr; };
+      const line = (label, cells, cls) => {
+        const tr = el('tr', null, cls); tr.append(el('th', label));
+        cells.forEach((c, i) => {
+          const td = el('td', null, `${some[i].me ? 'me ' : ''}${c.mark || ''}`), sub = short ? c.short ?? c.sub : c.sub;
+          td.append(el('span', c.text, 'v')); if (sub) td.append(el('small', sub)); tr.append(td);
+        });
+        return pad(tr);
+      };
+      const names = el('tr', null, from ? 'names more' : 'names'); names.append(el('th', corner));
+      for (const h of some) { const th = el('th', null, h.me ? 'me' : ''); th.append(el('span', h.name)); names.append(th); }
+      out.push(pad(names), line('Total', some.map(h => ({ text: h.total, mark: h.lead ? 'lead' : '' })), 'total'), ...rows.map((r, n) => {
+        let tr;
+        if (r.cells) tr = line(r.label, r.cells.slice(from, from + size), r.cls);
+        else { const th = el('th', r.label); th.colSpan = size + 1; tr = el('tr', null, 'section'); tr.append(th); }
+        tr.dataset.row = n; return tr;
+      }));
+      out.at(-1).classList.add('end');
+    }
+    table.className = `grid${size > 6 ? ' tight' : ''}${side ? ' side' : ''}`;
+    table.replaceChildren(...out);
+    // Names and totals shrink a little if they must.
+    const fits = (name, sizes, trs, room) => sizes.some(px => { table.style.setProperty(name, px + 'px'); return roomy(trs, room); });
+    const all = [...table.rows], is = c => all.filter(tr => tr.classList.contains(c));
+    return [fits('--total', [20, 18, 16, 14, 13, 12], is('total'), ROOM * 2), side || fits('--name', [15, 14, 13, 12], is('names')), roomy(all.filter(tr => !/names|total/.test(tr.className)))].every(Boolean);
   };
-  const names = el('tr', null, 'names'); names.append(el('th', corner));
-  for (const h of heads) { const th = el('th', null, h.me ? 'me' : ''); th.append(el('span', h.name)); names.append(th); }
-  table.className = heads.length > 6 ? 'grid tight' : 'grid';
-  table.style.setProperty('--total', heads.length > 6 ? '13px' : heads.length > 4 ? '17px' : '20px');
-  table.replaceChildren(names, line('Total', heads.map(h => ({ text: h.total, mark: h.lead ? 'lead' : '' })), 'total'), ...rows.map(r => {
-    if (!r.cells) { const tr = el('tr', null, 'section'), th = el('th', r.label); th.colSpan = heads.length + 1; tr.append(th); return tr; }
-    return line(r.label, r.cells, r.cls);
-  }));
-  // Names stay level if each word fits, a little smaller if they must, and only turn sideways as a last resort.
-  const spans = [...names.querySelectorAll('span')];
-  for (let size = 15; size >= 11; size--) { table.style.setProperty('--name', size + 'px'); if (spans.every(x => x.scrollWidth <= x.parentElement.clientWidth - 3)) return; }
-  table.classList.add('side');
+  for (const parts of [1, 2, 3]) for (const [short, side] of [[false, false], [true, false], [true, true]]) if (layout(parts, short, side)) return short;
+  return true;
+}
+// Whether every word on these rows keeps its distance from the ones beside it.
+function roomy(trs, room = ROOM) {
+  const range = document.createRange();
+  return trs.every(tr => {
+    let last = null;
+    return [...tr.cells].every(cell => {
+      const words = cell.childElementCount ? [...cell.querySelectorAll('*')].filter(e => !e.childElementCount) : [cell];
+      const boxes = words.flatMap(e => { range.selectNodeContents(e); return [...range.getClientRects()]; }).filter(b => b.width); if (!boxes.length) return true;
+      const left = Math.min(...boxes.map(b => b.left)), right = Math.max(...boxes.map(b => b.right)), own = cell.getBoundingClientRect();
+      const clear = left >= own.left - .5 && right <= own.right + .5 && (last === null || left - last >= room);
+      last = right; return clear;
+    });
+  });
 }
 addEventListener('resize', () => { if ($('sheet')?.open) drawSheet(); });
 // Cards above the grid, for games where a ranking says more than a table.

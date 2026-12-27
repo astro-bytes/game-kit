@@ -145,9 +145,10 @@ footer .coffee{justify-content:center;gap:8px;min-height:48px;margin:0 0 14px;bo
 .grid .names span{font-size:var(--name,15px);color:#fff;font-weight:700;display:inline-block;max-width:100%}
 .grid.side .names span{writing-mode:vertical-rl;transform:rotate(180deg);font-size:13px;line-height:1.05;max-width:none;max-height:128px;overflow-wrap:anywhere;text-align:left}
 .grid.tight .total td{padding-inline:1px}
-.grid.tight td{font-size:15px}
+.grid.tight td{font-size:14px}
 .grid .me{background:var(--deep)}
-.grid .names .me{border-radius:12px 12px 0 0}.grid tr:last-child .me{border-radius:0 0 12px 12px}
+.grid .names .me{border-radius:12px 12px 0 0}.grid .end .me{border-radius:0 0 12px 12px}
+.grid .more th{padding-top:30px}.grid .more .me{padding-top:30px}
 .grid .total th,.grid .total td{border:0;padding:4px 3px 10px}
 .grid .total .v{display:block;font-size:20px;font-weight:900;padding:5px 0;border-radius:10px}
 .grid .total .lead .v{background:var(--gold);color:var(--ink)}
