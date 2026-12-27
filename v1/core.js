@@ -28,14 +28,42 @@ const RETRY = 3000, GIVE_UP = 15000;
 let peer = null, link = null, heard = 0, retryTimer, joinTimer, joining = null;
 const guests = new Map();             // connection -> { token, heard }, or { who, heard } while they say which player they are
 
+// No internet: PeerJS's server can't introduce anyone, so phones join by scanning each other's codes instead.
+let noNet = !navigator.onLine, netMisses = 0;
+function setNet(works) {
+  netMisses = works ? 0 : netMisses + 1;
+  const gone = !navigator.onLine || (noNet ? !works : netMisses > 1);
+  if (gone === noNet) return;
+  noNet = gone; drawNoNet();
+  if (state) render();
+}
+const noServer = err => ['network', 'server-error', 'socket-error', 'socket-closed'].includes(err?.type);
+async function withScan(go) {
+  try { if (typeof Scan === 'undefined') await new Promise((ok, no) => { const js = el('script'); js.src = KIT + 'v1/scan.js'; js.onload = ok; js.onerror = no; document.head.append(js); }); }
+  catch { return showError('Save the games for offline first, while you have internet.'); }
+  go(Scan);
+}
+// The home screen swaps the game code for a Scan button.
+function drawNoNet() { $('joinForm').hidden = noNet; $('scanJoin').hidden = !noNet; }
+// A saved phone can be opened with Wi-Fi but no internet, which the browser calls online, so ask the server.
+function checkNet() {
+  if (!navigator.onLine) return setNet(false);
+  let saved = false; try { saved = !!localStorage.getItem('astrobytes-saved'); } catch { /* private browsing */ }
+  if (!saved || seat) return;
+  const o = PEER_OPTIONS, url = o.host ? `http://${o.host}:${o.port}${o.path}peerjs/id` : 'https://0.peerjs.com/peerjs/id', stop = new AbortController(), timer = setTimeout(() => stop.abort(), 4000);
+  fetch(url, { signal: stop.signal, cache: 'no-store' }).then(() => setNet(true), () => { netMisses = 1; setNet(false); }).finally(() => clearTimeout(timer));
+}
+
 function setStatus(text) {
+  $('reconnect').textContent = noNet && !room ? 'Scan' : 'Reconnect';
   $('offlineText').textContent = text || ''; $('offline').hidden = !text;
   if (state) render();
 }
 
 function disconnect() {
   clearTimeout(retryTimer); clearTimeout(joinTimer);
-  joining = null; link = null; guests.clear();
+  joining = null; if (link?.qr) link.close(); link = null;
+  const linked = [...guests.keys()].filter(c => c.qr); guests.clear(); for (const c of linked) c.close();
   const old = peer; peer = null; old?.destroy();
 }
 
@@ -55,19 +83,20 @@ function hostGame(game) {
 function openHostPeer() {
   clearTimeout(retryTimer);
   const old = peer; peer = null; old?.destroy();
-  guests.clear();
-  for (const p of room.players) p.online = p.id === room.host || !!p.noPhone;
+  // Phones that joined by scanning don't need the server, so they stay.
+  for (const c of [...guests.keys()]) if (!c.qr) guests.delete(c);
+  for (const p of room.players) p.online = p.id === room.host || !!p.noPhone || [...guests.values()].some(g => g.token === p.token && !g.late);
   // The saved token lets this phone reclaim the same code after a reload.
   const mine = peer = new Peer(peerName(room.code), { ...PEER_OPTIONS, token: room.peerToken });
   const retry = () => { if (peer === mine) { clearTimeout(retryTimer); retryTimer = setTimeout(checkHost, RETRY); } };
-  mine.on('open', () => { if (peer === mine) setStatus(''); });
+  mine.on('open', () => { if (peer === mine) { setNet(true); setStatus(''); } });
   mine.on('connection', conn => {
     conn.on('data', msg => { if (peer === mine) fromGuest(conn, msg); });
     conn.on('close', () => dropGuest(conn));
     conn.on('error', () => dropGuest(conn));
   });
-  mine.on('disconnected', () => { if (peer === mine) { setStatus(navigator.onLine ? 'Offline. New players can’t join yet…' : ''); retry(); } });
-  mine.on('error', err => { if (peer === mine && (mine.disconnected || mine.destroyed)) { setStatus(navigator.onLine ? 'Connecting…' : ''); retry(); } });
+  mine.on('disconnected', () => { if (peer === mine) { setNet(false); setStatus(noNet ? '' : 'Offline. New players can’t join yet…'); retry(); } });
+  mine.on('error', err => { if (peer === mine && (mine.disconnected || mine.destroyed)) { if (noServer(err)) setNet(false); setStatus(noNet ? '' : 'Connecting…'); retry(); } });
 }
 
 function checkHost() {
@@ -178,6 +207,17 @@ function joinGame(code, hello, name) {
   dial();
 }
 
+// Joined by scanning: the phones are already connected, so just say who this is.
+function joinByScan(conn, code, name) {
+  const token = store.get(APP.key + '-' + code);
+  home(code); room = null;
+  joining = { code, name, hello: token ? { type: 'resume', token } : { type: 'join', name, pick: true } };
+  link = conn; heard = Date.now();
+  conn.ondata = msg => { if (link === conn) fromHost(msg); };
+  conn.onclose = () => { if (link === conn) { link = null; dial(); } };
+  conn.send({ ...joining.hello, face: myFace() });
+}
+
 function dial() {
   clearTimeout(retryTimer);
   if (!joining) return;
@@ -186,12 +226,13 @@ function dial() {
   const retry = () => {
     if (peer !== mine) return;
     link = null;
-    setStatus(seat ? 'Lost the host’s phone. Trying again…' : 'Connecting…');
+    setStatus(seat ? noNet ? 'Lost the host’s phone.' : 'Lost the host’s phone. Trying again…' : 'Connecting…');
     clearTimeout(retryTimer); retryTimer = setTimeout(dial, RETRY);
   };
-  mine.on('error', retry);
+  mine.on('error', err => { if (peer === mine && noServer(err)) setNet(false); retry(); });
   mine.on('open', () => {
     if (peer !== mine) return;
+    setNet(true);
     const conn = mine.connect(peerName(joining.code), { reliable: true });
     retryTimer = setTimeout(retry, SILENCE);
     conn.on('open', () => {
@@ -236,7 +277,17 @@ function fromHost(msg) {
 setInterval(() => {
   const now = Date.now();
   if (room) for (const [conn, guest] of guests) {
+    // A scanned phone can't call back, so a quiet one is kept until its connection really ends.
+    if (conn.qr) {
+      const late = now - guest.heard > SILENCE, p = room.players.find(q => q.token === guest.token);
+      if (late !== !!guest.late) { guest.late = late; if (p) { p.online = !late; update(); } }
+      tell(conn, { type: 'beat' }); continue;
+    }
     if (now - guest.heard > SILENCE) { dropGuest(conn); conn.close(); } else tell(conn, { type: 'beat' });
+  } else if (link?.qr) {
+    const late = now - heard > SILENCE;
+    if (late !== !!link.late) { link.late = late; setStatus(late ? 'Lost the host’s phone.' : ''); }
+    tell(link, { type: 'beat' });
   } else if (link) {
     if (now - heard > SILENCE) dial(); else tell(link, { type: 'beat' });
   }
@@ -426,7 +477,7 @@ function drawShell(s, { title, sub = '', undo, rules = true, sheet = false }) {
   const kept = over && isKept(s.gameId);
   $('save').disabled = kept; $('save').textContent = kept ? 'Saved ✓' : 'Save scores';
   fitNames();
-  const alone = host && !navigator.onLine;
+  const alone = host && noNet;
   $('invite').hidden = $('share').hidden = alone; if (alone) $('gameCode').hidden = true;
   if (lobby) {
     $('code').textContent = s.code;
@@ -472,6 +523,7 @@ function sheetCards(items, title) {
 
 // ---- Adding people and connecting their phones ----
 const ICONS = {
+  scan: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 12h8"/>',
   save: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
   phone: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
   person: '<circle cx="10" cy="8" r="4"/><path d="M3 20a7 7 0 0 1 14 0M19 8v6M16 11h6"/>',
@@ -517,6 +569,10 @@ function drawOffline() {
 
 function buildShared() {
   drawFooter(); drawOffline();
+  const phone = plusRow('addPhone', 'scan', 'Add a phone'), scan = el('div'), go = el('button', null, 'gold'); go.type = 'button';
+  phone.hidden = true; phone.onclick = () => withScan(s => s.addPhone()); $('addForm').before(phone);
+  scan.id = 'scanJoin'; go.append(icon('scan'), "Scan the host's phone"); go.onclick = () => withScan(s => s.join());
+  scan.append(el('label', 'Join a game'), go); $('joinForm').after(scan); drawNoNet(); checkNet();
   const row = el('div', null, 'nameRow'), mine = el('button', null, 'myFace'); mine.type = 'button'; mine.id = 'myFace';
   $('name').before(row); row.append(mine, $('name')); mine.onclick = () => pickFace(null);
   newDialog('faceDialog', 'Pick your avatar'); drawMyFace();
@@ -575,7 +631,9 @@ function drawConnect() {
 // The Players screen for the host, and the Seats screen for everyone else.
 function drawEditing(s) {
   const canAdd = !APP.phonesOnly;
-  $('connect').hidden = !editing || !s.players.some(p => p.noPhone);
+  $('addPhone').hidden = s.host !== s.me || !noNet || !(editing || s.phase === 'lobby');
+  $(editing ? 'connect' : 'openSetup').before($('addPhone'));
+  $('connect').hidden = !editing || (s.host === s.me && noNet) || !s.players.some(p => p.noPhone);
   $('addRow').hidden = !editing || !canAdd || adding; $('addForm').hidden = !editing || !canAdd || !adding;
   if ($('connectDialog').open) { if (editing) drawConnect(); else $('connectDialog').close(); }
   if (!APP.ordered) return;
@@ -817,6 +875,7 @@ $('createForm').onsubmit = e => {
 $('rejoin').onclick = () => { const last = lastSeat(); if (last) joinGame(last.code, { type: 'resume', token: last.token }, last.name); };
 $('reconnect').onclick = () => {
   if (room) openHostPeer();
+  else if (noNet) withScan(s => s.join());
   else if (joining) { setStatus('Connecting…'); dial(); }
 };
 $('openHistory').onclick = () => { drawHistory(); $('home').hidden = true; $('history').hidden = false; scrollTo(0, 0); };
@@ -904,7 +963,7 @@ function openFromLink() {
   else home(code);
 }
 // Call once the game's own code has loaded.
-for (const change of ['online', 'offline']) addEventListener(change, () => { if (room) setStatus(''); if (state) render(); });
+for (const change of ['online', 'offline']) addEventListener(change, () => { netMisses = 0; if (!navigator.onLine) setNet(false); else if (room) checkHost(); else checkNet(); if (room) setStatus(''); });
 
 function boot() {
   buildShared();

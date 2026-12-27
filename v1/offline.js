@@ -7,7 +7,7 @@ const Offline = (() => {
   const CACHE = 'astrobytes-offline', PATIENCE = 2500;
   /* files */
   const FILES = {
-    "game-kit": ["", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg", "manifest.webmanifest", "night.js", "v1/avatars.js", "v1/core.js", "v1/offline.js", "v1/peerjs.min.js", "v1/qrcode.js", "v1/style.css"],
+    "game-kit": ["", "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png", "icons/icon.svg", "manifest.webmanifest", "night.js", "v1/avatars.js", "v1/core.js", "v1/jsqr.min.js", "v1/offline.js", "v1/peerjs.min.js", "v1/qrcode.js", "v1/scan.js", "v1/style.css"],
     "bank": ["", "app.js", "favicon.ico", "game.js", "icon-180.png", "icon.svg", "manifest.webmanifest", "privacy.html", "terms.html"],
     "tally-ho-ho": ["", "app.js", "favicon.ico", "game.js", "icon-180.png", "icon.svg", "manifest.webmanifest", "privacy.html", "terms.html"],
     "track-record": ["", "app.js", "favicon.ico", "game.js", "icon-180.png", "icon.svg", "manifest.webmanifest", "maps.js", "privacy.html", "terms.html"],
